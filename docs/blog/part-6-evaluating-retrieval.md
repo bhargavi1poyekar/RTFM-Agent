@@ -152,4 +152,5 @@ See you in Part 7!
 4. Zero Errors, Totally Wrong Data
 5. Embeddings and Vector Search, and Why I Stopped Guessing Token Counts
 6. **Evaluating Retrieval: My Fancy Hybrid Search Lost to the Simple One** ← you are here
-7. *Coming soon: generating answers (and catching invented permissions)*
+7. My AI Wrote a Confident IAM Policy for a Permission That Doesn't Exist
+8. My Readers Were Right: Smaller Chunks, Fewer Knobs, and a Test for Missing Pages
