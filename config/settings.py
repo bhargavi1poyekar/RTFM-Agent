@@ -40,7 +40,11 @@ class Settings(BaseSettings):
     ANTHROPIC_MODEL: str = "claude-3-sonnet-20240229"
     
     # Embedding Configuration
-    EMBEDDING_MODEL: str = "all-MiniLM-L6-v2"
+    # bge-small: same size (384 dims) and tokenizer as all-MiniLM-L6-v2, but
+    # with query rewriting it finds the right page first more often (dev,
+    # 11 Dec: technical 78 -> 85 of 117, plain English 25 -> 30 of 92).
+    # Changing the model needs a rebuilt index (the index records its model).
+    EMBEDDING_MODEL: str = "BAAI/bge-small-en-v1.5"
     EMBEDDING_BATCH_SIZE: int = 32
     EMBEDDING_DIMENSION: int = 384
     
@@ -58,6 +62,8 @@ class Settings(BaseSettings):
     QUERY_REWRITE: bool = True
     
     # Chunking (sizes in tokens, counted with the embedding model's tokenizer)
+    # Sized for all-MiniLM-L6-v2 (the model until 11 Dec; bge-small reads up
+    # to 512 and splits text into the same tokens, so the chunks carried over).
     # all-MiniLM-L6-v2 truncates at 256 tokens but was *trained* on 128, and
     # mean pooling dilutes one key sentence across a long chunk. So the
     # budget is 128: minus [CLS]/[SEP] (2) and the breadcrumb such as

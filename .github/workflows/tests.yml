@@ -36,7 +36,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/huggingface
-          key: hf-all-MiniLM-L6-v2
+          key: hf-bge-small-en-v1.5
 
       # The tests run with Hugging Face in offline mode (tests/conftest.py),
       # so the tokenizer must already be in the cache. A fresh runner has an

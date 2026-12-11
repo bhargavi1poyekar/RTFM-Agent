@@ -22,7 +22,7 @@ USER appuser
 
 # Download embedding model
 RUN python -c "from sentence_transformers import SentenceTransformer; \
-    SentenceTransformer('all-MiniLM-L6-v2')"
+    SentenceTransformer('BAAI/bge-small-en-v1.5')"
 
 EXPOSE 8000
 

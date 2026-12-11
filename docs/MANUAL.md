@@ -49,10 +49,10 @@ A walkthrough of what has been built, how each piece works, why it was designed 
 | 3 | Dataset: **2,998 pages** of the 11 focus services (CloudWatch Logs added) → 66,249 chunks, **35,512 unique** (the rest are true duplicates). Every operation page is seeded from `botocore`, so **coverage is 100%** for every focus service. | ✅ Re-scraped 11 Dec (gitignored, 63 MB) | `data/raw/pages.json`, `chunks.json`, `ingestion/coverage.py` |
 | 4 | Automated tests (pytest), run by **GitHub Actions on every push** | ✅ 137 tests (data tests skip when `data/` is absent, as in CI) | `tests/`, `.github/workflows/tests.yml` |
 | 4b | Chunk size: **102 tokens** (128-token budget, the length the embedding model was trained on) | ✅ 27 Nov | `config/settings.py` |
-| 5 | **Embedding**: all-MiniLM-L6-v2, 384-dim, with a URL breadcrumb per chunk | ✅ Done | `src/rtfm_agent/embedding/embedder.py` |
+| 5 | **Embedding**: `BAAI/bge-small-en-v1.5` (since 11 Dec; was all-MiniLM-L6-v2), 384-dim, with a URL breadcrumb per chunk | ✅ Done | `src/rtfm_agent/embedding/embedder.py` |
 | 6 | **Vector store**: ChromaDB, cosine distance, idempotent upserts | ✅ 35,512 chunks (280 MB, gitignored) | `embedding/vector_store.py`, `scripts/build_index.py` |
 | 7 | **Retrieval**: vector search, one chunk per page (BM25 / weighted hybrid available). **Query rewriting** on by default (`QUERY_REWRITE`) | ✅ Done | `src/rtfm_agent/retrieval/retriever.py` |
-| 8 | **Retrieval evaluation**: 323 labelled questions, technical and plain English (209 dev / 114 test, test still sealed), Recall@k, MRR | ✅ Dev, with rewriting: technical right page first 67.5%, plain English 30.4% (§9) | `eval/questions_v2.json`, `scripts/eval_retrieval.py` |
+| 8 | **Retrieval evaluation**: 323 labelled questions, technical and plain English (209 dev / 114 test, test still sealed), Recall@k, MRR | ✅ Dev, bge-small + rewriting: technical right page first 72–73%, plain English 32.6% (§9) | `eval/questions_v2.json`, `scripts/eval_retrieval.py` |
 | 9 | **Generation**: prompt with numbered sources, parse code / IAM policy / citations | ✅ Ollama `llama3.1:8b` (OpenAI / Anthropic switchable) | `src/rtfm_agent/generation/` |
 | 10 | **IAM grounding check**: every policy action checked against the retrieved docs | ✅ Done | `generation/iam_check.py` |
 | 11 | API endpoint `POST /api/v1/query` | ✅ Done (503 if the LLM is down) | `src/rtfm_agent/api/query.py` |
@@ -72,7 +72,7 @@ A walkthrough of what has been built, how each piece works, why it was designed 
  OFFLINE (run once / on a schedule)
  ┌────────────┐   ┌──────────────┐   ┌──────────┐   ┌──────────┐   ┌─────────────┐
  │ Boto3 docs │──▶│ Scrape+clean │──▶│  Chunk   │──▶│  Embed   │──▶│ Vector DB   │
- │  (HTML)    │   │ HTML→Markdown│   │102 tokens│   │ (MiniLM) │   │ (ChromaDB)  │
+ │  (HTML)    │   │ HTML→Markdown│   │102 tokens│   │(bge-sm.) │   │ (ChromaDB)  │
  └────────────┘   └──────────────┘   └──────────┘   └──────────┘   └─────────────┘
                      ✅ done           ✅ done        ✅ done        ✅ done
 
@@ -405,7 +405,10 @@ A 52% pass rate sounds alarming, but every rejection is a *true* duplicate: Boto
 
 ## 8. Part D: Embeddings and the vector store
 
-**Embedding** (`embedding/embedder.py`): `all-MiniLM-L6-v2` turns any text into **384 numbers** that capture its meaning; similar meaning → nearby vectors. It's small, free and runs locally (nothing leaves the machine). The model loads lazily on first use, embeds in batches, and **normalises** vectors (length 1) so cosine similarity is just a dot product.
+**Embedding** (`embedding/embedder.py`): `BAAI/bge-small-en-v1.5` turns any text into **384 numbers** that capture its meaning; similar meaning → nearby vectors. It's small (~130 MB), free (MIT licence) and runs locally (nothing leaves the machine). The model loads lazily on first use, embeds in batches, and **normalises** vectors (length 1) so cosine similarity is just a dot product.
+- **Query instruction:** bge was trained to embed a *question* with "Represent this sentence for searching relevant passages: " in front; documents get nothing. `Embedder` adds it in `embed_query` (`QUERY_PREFIXES`, by model name).
+- **The index records its model.** A new collection stores `embedding_model` in its metadata, and `VectorStore` refuses to open it with a different model. Two 384-dim models give no error when mixed, just wrong results. This caught a real slip on the day of the switch: `.env` still said `EMBEDDING_MODEL=all-MiniLM-L6-v2` and overrode `settings.py`.
+- Until 11 Dec the model was `all-MiniLM-L6-v2` (6 layers vs bge-small's 12). Both use the same tokenizer (checked: same vocabulary, 0 of 1,325 sampled chunks split differently), so the chunks carried over unchanged. Comparison in §9.
 
 **What gets embedded** (`vector_store.document_text`): a breadcrumb line + the chunk text:
 ```
@@ -419,7 +422,7 @@ Why: of 16,697 chunks, **16,212 had the section label "Overview"**, which says n
 - **Idempotent:** `add_chunks()` computes IDs with `make_chunk_id`, drops duplicates in the input, and skips IDs already stored. A crashed build can simply be re-run.
 - **Privacy:** Chroma's anonymous telemetry is off (`anonymized_telemetry=False`). A harmless posthog version-mismatch error it still logs is silenced.
 
-**`scripts/build_index.py`:** load `chunks.json` → `filter_valid` → report truncation (tokens of breadcrumb + chunk + 2 vs the 256 limit) → embed and store. Current index: **32,176 chunks, 0 over the limit, built in ~20 min on CPU.** Options: `--rebuild`, `--search "query"`, `--persist-dir` (build a side-by-side experiment index), `--min-tokens` / `--max-tokens`.
+**`scripts/build_index.py`:** load `chunks.json` → `filter_valid` → report truncation (tokens of breadcrumb + chunk + 2 vs the 256 limit) → embed and store. Current index: **35,512 chunks (bge-small), 0 over the limit, built in ~29 min on CPU.** Options: `--rebuild`, `--search "query"`, `--persist-dir` (build a side-by-side experiment index), `--model` (try another embedding model), `--min-tokens` / `--max-tokens`. The previous MiniLM index is kept in `data/experiments/backup_minilm_chromadb`.
 
 **Real searches** (no shared words needed): "send a text message to a phone number" → `sns > client > publish` first. A known miss: "turn off a virtual machine" → CloudFormation pages, because AWS calls VMs "instances" and the small model doesn't know AWS slang.
 
@@ -479,7 +482,24 @@ Technical dropped from the first round's 78% because the new questions are harde
 
 **Query rewriting** (`retrieval/query_rewrite.py`, **on by default**, `QUERY_REWRITE`): the LLM rewrites the question into AWS terms ("turn off a virtual machine" → "EC2 stop_instances"). The retriever searches with **both** the original and the rewrite and merges the two page rankings with RRF. Searching with the rewrite alone helped plain English even more but hurt technical questions (75 → 56 right first), because it sometimes rewrites a precise question into a vaguer one. Merging keeps the best of both. The prompt is a generic AWS glossary with no wording from the eval questions, so the score measures the method, not the prompt's memory. If the LLM is down, search uses the original question.
 
-**Run-to-run variation:** the rewrite is generated at temperature 0.3, so it differs slightly between runs. In the first experiment, plain English with rewriting got 23 right first and 52 in the top 5; the run above got 28 and 57. Treat differences of a few questions as noise.
+**Run-to-run variation:** the rewrite is generated at temperature 0.3, so it differs slightly between runs. In the first experiment, plain English with rewriting got 23 right first and 52 in the top 5; the run above got 28 and 57. Treat differences of a few questions as noise. To compare two setups fairly, give both the same saved rewrites: `eval_retrieval.py --rewrite-cache FILE`.
+
+#### Embedding model: MiniLM → bge-small (11 Dec)
+
+Both models scored on dev with **the same saved rewrites**, so only the model differs:
+
+| Dev questions | | MiniLM, no rewrite | MiniLM + rewrite | bge-small, no rewrite | **bge-small + rewrite** |
+|---|---|---|---|---|---|
+| Technical (117) | right page first | 75 | 78 | 74 | **85** |
+| | top 5 | 105 | 103 | 103 | **105** |
+| Plain English (92) | right page first | 16 | 25 | 18 | **30** |
+| | top 5 | 37 | 56 | 36 | **64** |
+
+- **Question by question** (with rewriting): bge-small gets the right page first on 30 questions MiniLM misses; MiniLM on 18 that bge-small misses. Plain English top 5: 10 wins vs 2.
+- **Without rewriting the two are equal.** bge-small's gain comes with the rewrite, which is on by default. If the LLM is down, it's no worse than before.
+- **Cost:** index build 29 min vs 24 min, same index size (280 MB), no noticeable query delay (the rewrite's ~5 s dominates).
+- Re-scored through the default settings after the switch: technical 84 right first (one question from near-ties in the ranking), plain English 30 / 64, as above.
+- One try, no tuning, on dev only. The sealed test set will confirm or not.
 
 ---
 
@@ -566,8 +586,8 @@ Checked on 11 Dec 2026:
 | Tests (`python -m pytest`) | ✅ 137 passed, all offline |
 | Tests in a clean copy with no `data/` (as in CI) | ✅ data tests skip themselves |
 | Coverage test on the current scrape | ✅ 100% of operations for all 11 focus services |
-| Index | ✅ 35,512 chunks |
-| Retrieval (dev, rewriting on) | ✅ technical right page first 67.5%, plain English 30.4% |
+| Index | ✅ 35,512 chunks, bge-small (records its model; refuses any other) |
+| Retrieval (dev, bge-small + rewriting) | ✅ technical right page first 71.8% (84/117), plain English 32.6% (30/92), top 5 89.7% / 69.6% |
 
 Earlier checks (27 Nov 2026):
 
@@ -658,7 +678,7 @@ Suggested order now, with the concept you'll learn at each step:
 ## 15. Interview prep
 
 **Q: Walk me through your project.**
-> I built a RAG assistant for AWS's Boto3 SDK. You ask a question; it answers with Python code, a least-privilege IAM policy, and citations to the official docs. A polite crawler collects 2,800 API-reference pages for the 10 most-used services, with a coverage test against botocore's operation list. Pages are cleaned to Markdown with code protected, then cut into structure-aware chunks sized in the embedding model's own tokens. Chunks are embedded locally with MiniLM into ChromaDB, each with a breadcrumb from its URL. Retrieval is vector search with one chunk per page, measured on a labelled question set with a dev/test split: the right page is first 78% of the time and in the top 5 for 94%. A local Llama 3.1 8B via Ollama writes the answer from numbered sources. Then every IAM action in the policy is checked against the retrieved docs, which catches invented actions. It's served by FastAPI with 126 offline tests.
+> I built a RAG assistant for AWS's Boto3 SDK. You ask a question; it answers with Python code, a least-privilege IAM policy, and citations to the official docs. A polite crawler collects 2,800 API-reference pages for the 10 most-used services, with a coverage test against botocore's operation list. Pages are cleaned to Markdown with code protected, then cut into structure-aware chunks sized in the embedding model's own tokens. Chunks are embedded locally with bge-small into ChromaDB, each with a breadcrumb from its URL. Retrieval is vector search with one chunk per page, measured on a labelled question set with a dev/test split: the right page is first 78% of the time and in the top 5 for 94%. A local Llama 3.1 8B via Ollama writes the answer from numbered sources. Then every IAM action in the policy is checked against the retrieved docs, which catches invented actions. It's served by FastAPI with 126 offline tests.
 
 **Q: Why RAG instead of fine-tuning?**
 > Docs change often; with RAG I just re-ingest instead of retraining. RAG gives citations, so answers are verifiable. It's much cheaper, and it reduces hallucination because the model answers from retrieved text. Fine-tuning is better for teaching *style/format*, not for injecting fresh facts.
@@ -679,7 +699,7 @@ Suggested order now, with the concept you'll learn at each step:
 > Hashing URL + full content gives the same ID across runs, so re-running the load skips what's already stored instead of duplicating. The pipeline is idempotent. It used to hash only a 100-character prefix, and 227 different chunks collided and would have silently overwritten each other.
 
 **Q: Which embedding model and why?**
-> all-MiniLM-L6-v2: small (~80 MB), fast on CPU, 384 dimensions, good quality for its size, free and local, so no data leaves the machine. Trade-offs: a short input window (trained on 128 tokens, which drove my chunk size) and general-domain training (it doesn't know "virtual machine" means "instance"). Now that I have a labelled question set, swapping in bge-small or a code-aware model is a measured experiment, not a guess.
+> I started with all-MiniLM-L6-v2: small, fast on CPU, free and local, so no data leaves the machine. It was trained on 128 tokens, which drove my chunk size. Once I had 209 labelled dev questions, I compared it with bge-small-en-v1.5, same size and same tokenizer, scoring both with the same saved query rewrites so only the model differed. bge-small found the right page first on 115 vs 103 questions, and plain-English top 5 went from 56 to 64 of 92. Alone, without the rewrite, they were equal. I also made the index record which model built it, because two 384-dimension models mix without any error; that check caught a stale `.env` setting on the day of the switch.
 
 **Q: Why ChromaDB?**
 > Simple, embedded (no separate server), persists to disk, supports metadata filtering, fine for tens of thousands of chunks. At larger scale or multi-instance deployment I'd look at pgvector, Qdrant or a managed service.
