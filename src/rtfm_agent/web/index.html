@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RTFM Agent</title>
+<style>
+  :root { --bg:#ffffff; --fg:#1f2328; --muted:#57606a; --line:#d0d7de; --panel:#f6f8fa;
+          --accent:#0969da; --good:#1a7f37; --warn:#9a6700; --bad:#cf222e; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#0d1117; --fg:#e6edf3; --muted:#8d96a0; --line:#30363d; --panel:#161b22;
+            --accent:#4493f8; --good:#3fb950; --warn:#d29922; --bad:#f85149; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg);
+         font: 15px/1.5 "Segoe UI", system-ui, -apple-system, sans-serif; }
+  main { max-width: 860px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin: 0 0 20px; }
+  form { display: flex; gap: 8px; flex-wrap: wrap; }
+  textarea { flex: 1 1 100%; min-height: 70px; padding: 10px; font: inherit; resize: vertical;
+             background: var(--panel); color: var(--fg); border: 1px solid var(--line); border-radius: 8px; }
+  button { padding: 8px 18px; font: inherit; font-weight: 600; border: 0; border-radius: 8px;
+           background: var(--accent); color: #fff; cursor: pointer; }
+  button:disabled { opacity: .55; cursor: wait; }
+  .examples { color: var(--muted); font-size: 13.5px; margin: 8px 0 0; }
+  .examples a { color: var(--accent); cursor: pointer; margin-right: 10px; text-decoration: none; }
+  #status { margin: 16px 0; color: var(--muted); }
+  #status.error { color: var(--bad); }
+  section { border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; margin-top: 14px; }
+  section h2 { font-size: 15px; margin: 0 0 8px; }
+  pre { margin: 0; padding: 12px; overflow-x: auto; background: var(--panel); border-radius: 8px;
+        font: 13px/1.45 Consolas, "Cascadia Mono", monospace; white-space: pre; }
+  .answer { white-space: pre-wrap; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  td { padding: 6px 8px; border-top: 1px solid var(--line); vertical-align: top; }
+  td:first-child { font-family: Consolas, monospace; white-space: nowrap; }
+  .verdict { font-weight: 700; }
+  .grounded { color: var(--good); } .in_docs { color: var(--warn); }
+  .not_found, .too_broad { color: var(--bad); }
+  .legend { color: var(--muted); font-size: 13px; margin-top: 8px; }
+  ol { margin: 0; padding-left: 22px; }
+  ol a { color: var(--accent); word-break: break-word; }
+  .cited { font-size: 12px; color: var(--good); margin-left: 6px; }
+  .warn { color: var(--warn); }
+  .meta { color: var(--muted); font-size: 13px; margin-top: 14px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>RTFM Agent</h1>
+  <p class="sub">Ask a boto3 question. You get Python code, the IAM permissions it needs, and the docs pages it came from.
+    Runs on your laptop: local search index, local model.</p>
+
+  <form id="ask">
+    <textarea id="question" placeholder="e.g. How do I upload a file to an S3 bucket?" required minlength="3" maxlength="1000"></textarea>
+    <button id="go" type="submit">Ask</button>
+  </form>
+  <p class="examples">Try:
+    <a data-q="How do I upload a file to an S3 bucket?">upload to S3</a>
+    <a data-q="Send a message to an SQS queue">send to SQS</a>
+    <a data-q="Turn off a virtual machine">turn off a virtual machine</a>
+  </p>
+
+  <div id="status"></div>
+
+  <div id="result" hidden>
+    <section><h2>Answer</h2><div id="answer" class="answer"></div></section>
+    <section id="code-box"><h2>Python code</h2><pre id="code"></pre></section>
+    <section id="policy-box"><h2>IAM policy</h2><pre id="policy"></pre></section>
+    <section id="check-box"><h2>IAM check</h2>
+      <table id="check"></table>
+      <div class="legend">grounded = the action appears on a source page · in_docs = a real action, but not on the source pages ·
+        not_found = not found anywhere in the docs, so check it · too_broad = a wildcard like s3:*</div>
+    </section>
+    <section id="sources-box"><h2>Sources</h2><ol id="sources"></ol></section>
+    <section id="warnings-box"><h2>Warnings</h2><ul id="warnings" class="warn"></ul></section>
+    <div id="meta" class="meta"></div>
+  </div>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const el = (tag, text, cls) => { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; };
+
+document.querySelectorAll(".examples a").forEach(a => a.onclick = () => { $("question").value = a.dataset.q; $("question").focus(); });
+
+$("ask").onsubmit = async (event) => {
+  event.preventDefault();
+  const question = $("question").value.trim();
+  if (question.length < 3) return;
+  $("go").disabled = true; $("result").hidden = true;
+  $("status").className = ""; $("status").textContent = "Searching the docs and writing an answer… (a local model can take a minute)";
+  try {
+    const res = await fetch("/api/v1/query", { method: "POST", headers: { "Content-Type": "application/json" },
+                                               body: JSON.stringify({ question }) });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.detail ? (typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail)) : `HTTP ${res.status}`);
+    show(body);
+    $("status").textContent = "";
+  } catch (err) {
+    $("status").className = "error";
+    $("status").textContent = "Something went wrong: " + err.message + " (is Ollama running?)";
+  } finally {
+    $("go").disabled = false;
+  }
+};
+
+function show(r) {
+  $("answer").textContent = r.answer || "";
+  $("code-box").hidden = !r.code;            $("code").textContent = r.code || "";
+  $("policy-box").hidden = !r.iam_policy;    $("policy").textContent = r.iam_policy ? JSON.stringify(r.iam_policy, null, 2) : "";
+
+  const check = $("check"); check.replaceChildren();
+  (r.iam_check || []).forEach(c => {
+    const tr = el("tr");
+    tr.append(el("td", c.action), el("td", c.verdict, "verdict " + c.verdict), el("td", c.evidence || ""));
+    check.append(tr);
+  });
+  $("check-box").hidden = !(r.iam_check || []).length;
+
+  const sources = $("sources"); sources.replaceChildren();
+  (r.sources || []).forEach(s => {
+    const li = el("li"), a = el("a", s.title || s.url);
+    if (/^https:\/\/boto3\.amazonaws\.com\//.test(s.url)) { a.href = s.url; a.target = "_blank"; a.rel = "noopener noreferrer"; }
+    li.append(a);
+    if (s.cited) li.append(el("span", "cited", "cited"));
+    sources.append(li);
+  });
+  $("sources-box").hidden = !(r.sources || []).length;
+
+  const warnings = $("warnings"); warnings.replaceChildren();
+  (r.warnings || []).forEach(w => warnings.append(el("li", w)));
+  $("warnings-box").hidden = !(r.warnings || []).length;
+
+  $("meta").textContent = `${r.model} · ${Number(r.seconds).toFixed(1)} s` + (r.found ? "" : " · the docs didn't cover this");
+  $("result").hidden = false;
+}
+</script>
+</body>
+</html>
