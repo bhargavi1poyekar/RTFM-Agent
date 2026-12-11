@@ -33,6 +33,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Evaluate retrieval")
     parser.add_argument("--questions", default="eval/retrieval_questions.json")
     parser.add_argument("--split", default="dev", choices=["dev", "test", "all"])
+    parser.add_argument("--kind", default="all", choices=["technical", "plain", "all"])
     parser.add_argument("--k", type=int, default=5)
     parser.add_argument("--config", choices=list(CONFIGS), action="append",
                         help="only run these configs (repeatable)")
@@ -41,9 +42,10 @@ def main() -> None:
                         help="index folder (default: CHROMADB_PERSIST_DIR)")
     args = parser.parse_args()
 
-    questions = load_questions(args.questions, args.split)
+    questions = load_questions(args.questions, args.split, args.kind)
     store = VectorStore(Embedder(), persist_dir=args.persist_dir)
-    print(f"{len(questions)} {args.split} questions | {store.count()} chunks indexed\n")
+    kind = "" if args.kind == "all" else f"{args.kind} "
+    print(f"{len(questions)} {kind}{args.split} questions | {store.count()} chunks indexed\n")
     print(f"{'config':<22} {'Recall@1':>9} {f'Recall@{args.k}':>9} {'MRR':>6}")
 
     for name in args.config or CONFIGS:

@@ -21,12 +21,16 @@ class Question:
     q: str
     pages: List[str]
     split: str = "dev"
+    kind: str = "technical"  # "technical" (AWS words) or "plain" (everyday words)
 
 
-def load_questions(path: str, split: Optional[str] = None) -> List[Question]:
+def load_questions(path: str, split: Optional[str] = None,
+                   kind: Optional[str] = None) -> List[Question]:
     with open(path, encoding="utf-8") as f:
         qs = [Question(**d) for d in json.load(f)]
-    return [q for q in qs if split in (None, "all") or q.split == split]
+    return [q for q in qs
+            if (split in (None, "all") or q.split == split)
+            and (kind in (None, "all") or q.kind == kind)]
 
 
 def first_hit_rank(retrieved_pages: Sequence[str], relevant: Sequence[str]) -> Optional[int]:
