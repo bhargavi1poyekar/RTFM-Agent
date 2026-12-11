@@ -38,5 +38,11 @@ jobs:
           path: ~/.cache/huggingface
           key: hf-all-MiniLM-L6-v2
 
+      # The tests run with Hugging Face in offline mode (tests/conftest.py),
+      # so the tokenizer must already be in the cache. A fresh runner has an
+      # empty cache: download it here, online, before the tests start.
+      - name: Download the tokenizer
+        run: python -c "from src.rtfm_agent.ingestion.tokens import count_tokens; count_tokens('warm up')"
+
       - name: Run tests
         run: pytest -p no:cacheprovider -q
