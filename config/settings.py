@@ -52,6 +52,9 @@ class Settings(BaseSettings):
     # Retrieval
     RETRIEVAL_TOP_K: int = 5
     RETRIEVAL_SCORE_THRESHOLD: float = 0.7
+    # Search with the question AND an LLM rewrite in AWS terms, merged
+    # (retrieval/query_rewrite.py). Costs one extra LLM call per question.
+    QUERY_REWRITE: bool = False
     
     # Chunking (sizes in tokens, counted with the embedding model's tokenizer)
     # all-MiniLM-L6-v2 truncates at 256 tokens but was *trained* on 128, and

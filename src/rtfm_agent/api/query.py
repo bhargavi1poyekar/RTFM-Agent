@@ -49,9 +49,11 @@ def get_agent() -> RTFMAgent:
     """Built once, on the first request (loads the embedding model + index)."""
     from src.rtfm_agent.embedding.embedder import Embedder
     from src.rtfm_agent.embedding.vector_store import VectorStore
+    from src.rtfm_agent.retrieval.query_rewrite import rewriter_from_settings
     from src.rtfm_agent.retrieval.retriever import Retriever
 
-    return RTFMAgent(Retriever(VectorStore(Embedder())), get_llm())
+    llm = get_llm()
+    return RTFMAgent(Retriever(VectorStore(Embedder()), rewriter=rewriter_from_settings(llm)), llm)
 
 
 def agent_dependency() -> RTFMAgent:
