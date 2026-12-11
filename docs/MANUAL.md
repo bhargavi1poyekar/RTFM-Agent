@@ -46,19 +46,19 @@ A walkthrough of what has been built, how each piece works, why it was designed 
 | 0 | Project setup: config, logging, FastAPI skeleton, Docker, Makefile, pre-commit | ✅ Done | `config/`, `src/rtfm_agent/main.py`, `run.py`, `dockerfile`, `makefile` |
 | 1 | **Ingestion**: crawl Boto3 docs, HTML→Markdown, preserve code, chunk | ✅ Done (design items in §13 remain) | `src/rtfm_agent/ingestion/base.py`, `boto3_scraper.py` |
 | 2 | **Validation**: data-quality checks on chunks | ✅ Done | `src/rtfm_agent/ingestion/validator.py` |
-| 3 | Dataset: **2,800 pages** of the 10 focus services → 61,582 chunks, **32,176 unique** (the rest are true duplicates). **Coverage test**: every focus service has ≥ 98% of its operations (checked against `botocore`). | ✅ Re-scraped 26 Nov, re-chunked 27 Nov (gitignored, 59 MB) | `data/raw/pages.json`, `chunks.json`, `ingestion/coverage.py` |
-| 4 | Automated tests (pytest) | ✅ 126 offline tests | `tests/` |
+| 3 | Dataset: **2,998 pages** of the 11 focus services (CloudWatch Logs added) → 66,249 chunks, **35,512 unique** (the rest are true duplicates). Every operation page is seeded from `botocore`, so **coverage is 100%** for every focus service. | ✅ Re-scraped 11 Dec (gitignored, 63 MB) | `data/raw/pages.json`, `chunks.json`, `ingestion/coverage.py` |
+| 4 | Automated tests (pytest), run by **GitHub Actions on every push** | ✅ 137 tests (data tests skip when `data/` is absent, as in CI) | `tests/`, `.github/workflows/tests.yml` |
 | 4b | Chunk size: **102 tokens** (128-token budget, the length the embedding model was trained on) | ✅ 27 Nov | `config/settings.py` |
 | 5 | **Embedding**: all-MiniLM-L6-v2, 384-dim, with a URL breadcrumb per chunk | ✅ Done | `src/rtfm_agent/embedding/embedder.py` |
-| 6 | **Vector store**: ChromaDB, cosine distance, idempotent upserts | ✅ 32,176 chunks, 0% truncated (255 MB, gitignored) | `embedding/vector_store.py`, `scripts/build_index.py` |
-| 7 | **Retrieval**: vector search, one chunk per page (BM25 / weighted hybrid available) | ✅ Done | `src/rtfm_agent/retrieval/retriever.py` |
-| 8 | **Retrieval evaluation**: 53 labelled questions (36 dev / 17 test), Recall@k, MRR | ✅ Dev: right page first 78%, top-5 94%, MRR 0.837 | `eval/retrieval_questions.json`, `scripts/eval_retrieval.py` |
+| 6 | **Vector store**: ChromaDB, cosine distance, idempotent upserts | ✅ 35,512 chunks (280 MB, gitignored) | `embedding/vector_store.py`, `scripts/build_index.py` |
+| 7 | **Retrieval**: vector search, one chunk per page (BM25 / weighted hybrid available). **Query rewriting** on by default (`QUERY_REWRITE`) | ✅ Done | `src/rtfm_agent/retrieval/retriever.py` |
+| 8 | **Retrieval evaluation**: 323 labelled questions, technical and plain English (209 dev / 114 test, test still sealed), Recall@k, MRR | ✅ Dev, with rewriting: technical right page first 67.5%, plain English 30.4% (§9) | `eval/questions_v2.json`, `scripts/eval_retrieval.py` |
 | 9 | **Generation**: prompt with numbered sources, parse code / IAM policy / citations | ✅ Ollama `llama3.1:8b` (OpenAI / Anthropic switchable) | `src/rtfm_agent/generation/` |
 | 10 | **IAM grounding check**: every policy action checked against the retrieved docs | ✅ Done | `generation/iam_check.py` |
 | 11 | API endpoint `POST /api/v1/query` | ✅ Done (503 if the LLM is down) | `src/rtfm_agent/api/query.py` |
 | 12 | Generation evaluation | 🟡 First pass: 8 of 12 dev answers fully correct | `scripts/eval_generation.py` |
 | 13 | Conversation memory (multi-turn) | ❌ Not started | |
-| 14 | Frontend (Streamlit), CI (GitHub Actions), cloud deploy | ❌ Not started | |
+| 14 | Local web page, CI (GitHub Actions); cloud deploy deliberately skipped (keep it free) | ✅ Page at `/ui`, tests on every push | `src/rtfm_agent/web/index.html`, `.github/workflows/tests.yml` |
 
 **Honest summary:** roughly **65–70% done**. The full RAG loop works end to end: scrape → chunk → embed → store → retrieve → generate → check, behind an API, with measured quality at each step. What's left is mostly making it better (fresh evaluation questions, code execution checks, faster answers) and shipping it (memory, UI, CI, deploy).
 
@@ -259,7 +259,8 @@ Things to notice and be able to explain:
 ### 6.3 `Boto3Scraper`: the concrete implementation
 
 #### a) Seeds and prioritisation
-- `REFERENCE_SEEDS`: start URLs for the 10 most-used AWS services (S3, EC2, IAM, Lambda, DynamoDB, SQS, SNS, CloudWatch, CloudFormation, RDS).
+- `REFERENCE_SEEDS`: start URLs for the 11 focus services (S3, EC2, IAM, Lambda, DynamoDB, SQS, SNS, CloudWatch, CloudWatch Logs, CloudFormation, RDS).
+- **Every operation page is a seed too** (`operation_urls()`): the list comes from `botocore`'s service models (no AWS credentials needed). So the crawl no longer *hopes* to reach all 1,900 operation pages within the budget; it starts with them, and the budget only limits the extra pages. `batch_scrape.py` refuses a `--max-pages` smaller than the seed list.
 - The **focus services** are taken from the seed list (`focus_services` property).
 - `prioritize_urls()` sorts the queue by **tier**, then **round-robin across services** within a tier:
 
@@ -277,7 +278,9 @@ Things to notice and be able to explain:
   **Why?** Boto3 has 400+ services and tens of thousands of pages. A code assistant needs the *method* pages (parameters, request syntax, examples) of the services people actually use.
 
   **War story (great interview material):** the first full run looked healthy: 500 pages, 0 errors, 94% validation pass. But checking *coverage* showed 445 of the 500 pages were landing pages of random services, and S3, EC2 and IAM had **1 page each**, with no `put_object` page at all. Two bugs together caused it: (1) the old rule "shorter path = higher priority" ranked every service's landing page above any method page; (2) `get_links` kept only the first 100 links, and on a service page the first ~520 links are the sidebar, so the method links (positions 520+) were always cut off. Lesson: **"no errors" ≠ "correct data". Check what you collected against what you meant to collect.**
-- `exclude_patterns`: skip `/_static`, `/search`, `/genindex`, `/changelog`, etc., which are not useful content.
+- `exclude_patterns`: skip `/_static`, the docs site's search page (`/api/latest/search.html`), `/genindex`, `/changelog`, etc., which are not useful content.
+
+  **Bug found by a reader (blog Part 8):** the pattern used to be just `/search`. It's a substring match, so it also threw away `dynamodb/client/search_vectors.html` and three EC2 `search_*` operations. The coverage test showed 99% and passed its 95% bar, which hid it. Now the pattern names the exact page, and a test checks that `search_*` operation pages survive.
 - Only follows links on `boto3.amazonaws.com`, strips `#fragments` so `page.html#a` and `page.html#b` count as one page. No per-page link cap (see war story). The crawl loop tracks queued URLs in a `set`, because pages can have 1,600 links and checking membership in a list would be slow.
 
 #### b) Fetching & extracting the main content (`get_page_content`)
@@ -361,12 +364,12 @@ There's also an unused `_fixed_size_chunking` fallback (1,000 chars with 100 ove
 
 ### 6.4 Output
 
-- `data/raw/pages.json`: the cleaned text of every page (2,800 pages, 20 MB). Changing the chunk size only needs `rechunk_pages()`, not a 25-minute re-crawl.
-- `data/raw/chunks.json`: a list of chunk dicts (61,582 chunks, 59 MB, including duplicates; filter with `ChunkValidator().filter_valid()`).
+- `data/raw/pages.json`: the cleaned text of every page (2,998 pages, 21 MB). Changing the chunk size only needs `rechunk_pages()`, not an hour-long re-crawl.
+- `data/raw/chunks.json`: a list of chunk dicts (66,249 chunks, 63 MB, including duplicates; filter with `ChunkValidator().filter_valid()`).
 
-Both are gitignored (generated data). Rebuild with `python scripts/batch_scrape.py --max-pages 2800`.
+Both are gitignored (generated data). Rebuild with `python scripts/batch_scrape.py --max-pages 3000` (~63 min at ~0.8 pages/s). The previous data is kept in `data/experiments/backup_v2/`.
 
-**Coverage check (`ingestion/coverage.py`, `tests/test_coverage.py`):** compares the scraped `<service>/client/<operation>` pages with `botocore`'s operation list for each focus service, and fails under 95%. Added after the 2,300-page scrape quietly stopped EC2 alphabetically at `describe_vpn_concentrators` (484 of 830 operations: no `run_instances`, `stop_instances`, `terminate_instances`). Run on that old scrape, the test fails on EC2 (58%); the current 2,800-page scrape passes (98–100% for every service). Idea from a reader of blog Part 6.
+**Coverage check (`ingestion/coverage.py`, `tests/test_coverage.py`):** compares the scraped `<service>/client/<operation>` pages with `botocore`'s operation list for each focus service, and fails under 95%. Added after the 2,300-page scrape quietly stopped EC2 alphabetically at `describe_vpn_concentrators` (484 of 830 operations: no `run_instances`, `stop_instances`, `terminate_instances`). Run on that old scrape, the test fails on EC2 (58%). Idea from a reader of blog Part 6. Since the 11 Dec crawl seeds every operation page, every focus service is at **100%**.
 
 ---
 
@@ -431,7 +434,7 @@ Why: of 16,697 chunks, **16,212 had the section label "Overview"**, which says n
 
 Then **one chunk per page**: big pages produce many near-identical chunks that crowd the top 5, so only the best chunk from each page is kept. Optional `service_filter` (search only the service named in the question) gave no gain and is off.
 
-**Evaluation** (`retrieval/evaluation.py`, `scripts/eval_retrieval.py`): 53 hand-labelled questions in `eval/retrieval_questions.json`, each with the doc page(s) that answer it.
+**Evaluation** (`retrieval/evaluation.py`, `scripts/eval_retrieval.py`): hand-labelled questions, each with the doc page(s) that answer it. The first round (sections below) used 53 questions in `eval/retrieval_questions.json`; the current set is `eval/questions_v2.json` (see *Question set v2* below).
 - **Recall@1 / Recall@5:** share of questions with the right page first / in the top 5 (the LLM gets the top 5).
 - **MRR:** average of 1/rank of the first right page (1.0 = always first).
 - **Dev / test split** (36 / 17, every 3rd question is test). Tune on dev; look at test **once**, at the end. Otherwise you tune to your own exam (*overfitting to the eval set*, a form of data leakage).
@@ -445,7 +448,38 @@ Then **one chunk per page**: big pages produce many near-identical chunks that c
 
 **Current default (vector + one per page, 128-token index):** dev right page first **77.8%**, top-5 **94.4%**, MRR **0.837**.
 
-**Honest caveats:** the test split has been looked at, so it's no longer a clean held-out set. The same person wrote the questions and the retriever. The next round needs fresh questions written by someone else, ideally readers.
+**Honest caveats (first round):** the test split had been looked at, so it was no longer a clean held-out set, and on 17 test questions one question is worth 6 points. Hence question set v2.
+
+#### Question set v2 (11 Dec)
+
+`eval/questions_v2.json`: **323 questions**, each with a `kind`:
+- **technical** (183): uses AWS words, e.g. "How do I enable versioning on an S3 bucket?"
+- **plain** (140): the same kind of task without AWS words, e.g. "Recover an older version of a file". This is how someone new to AWS asks.
+
+How it was built:
+- Expected methods were checked against `botocore`'s operation lists and the crawled page text. Several were fixed (e.g. `get_queue_attributes` can't tell you the age of the oldest message; CloudWatch's `ApproximateAgeOfOldestMessage` metric can).
+- 45 near-copies of existing questions were dropped: they add no information, and a copy on the other side of the split leaks the test set.
+- **Grouped split:** questions that share an expected page always land in the same split (dev 209 / test 114, seed 42). Otherwise tuning on "Stop an EC2 instance" in dev would quietly help its twin in test.
+- The test split is **sealed**: it will be opened once, at the end.
+
+`eval_retrieval.py --kind technical|plain` scores one kind.
+
+**Dev results (vector + one chunk per page, 11 Dec index):**
+
+| Dev questions | Rewriting | Right page first | Right page in top 5 | MRR |
+|---|---|---|---|---|
+| Technical (117) | off | 75 (64.1%) | 105 (89.7%) | 0.735 |
+| Technical (117) | **on** | **79 (67.5%)** | 105 (89.7%) | 0.764 |
+| Plain English (92) | off | 16 (17.4%) | 37 (40.2%) | 0.263 |
+| Plain English (92) | **on** | **28 (30.4%)** | **57 (62.0%)** | 0.430 |
+
+Technical dropped from the first round's 78% because the new questions are harder (provisioned concurrency, redrive tasks, stack exports), not because search got worse.
+
+**Why plain English fails:** measured on the previous index, of the 73 plain misses without rewriting, about a third go to the wrong service ("Turn off a virtual machine" → IAM's `virtualmfadevice`) and two thirds find the right service but the wrong page. The small embedding model doesn't know that a "virtual machine" is an EC2 "instance".
+
+**Query rewriting** (`retrieval/query_rewrite.py`, **on by default**, `QUERY_REWRITE`): the LLM rewrites the question into AWS terms ("turn off a virtual machine" → "EC2 stop_instances"). The retriever searches with **both** the original and the rewrite and merges the two page rankings with RRF. Searching with the rewrite alone helped plain English even more but hurt technical questions (75 → 56 right first), because it sometimes rewrites a precise question into a vaguer one. Merging keeps the best of both. The prompt is a generic AWS glossary with no wording from the eval questions, so the score measures the method, not the prompt's memory. If the LLM is down, search uses the original question.
+
+**Run-to-run variation:** the rewrite is generated at temperature 0.3, so it differs slightly between runs. In the first experiment, plain English with rewriting got 23 right first and 52 in the top 5; the run above got 28 and 57. Treat differences of a few questions as noise.
 
 ---
 
@@ -501,14 +535,16 @@ Always activate the venv first (Windows PowerShell: `venv\Scripts\activate`; Git
 | Task | Command |
 |---|---|
 | Start API | `python run.py` → open http://localhost:8000/docs |
+| **Local web page** (needs Ollama running) | `python run.py` → open http://localhost:8000/ui. On a shared network set `API_HOST=127.0.0.1` in `.env` so only your machine can reach it |
 | Smoke-test scraper on 1 page | `python scripts/test_scraper.py` |
 | Scrape 5 pages | `python scripts/test_scraper.py --full` |
-| Full crawl + validation | `python scripts/batch_scrape.py --max-pages 2800` (~25 min; overwrites `pages.json` and `chunks.json`) |
+| Full crawl + validation | `python scripts/batch_scrape.py --max-pages 3000` (~63 min; overwrites `pages.json` and `chunks.json`; use `--output-dir` to write elsewhere) |
 | Re-chunk without crawling | `python -c "from src.rtfm_agent.ingestion.boto3_scraper import Boto3Scraper; Boto3Scraper().rechunk_pages()"` |
 | Inspect chunks | `python scripts/inspect_chunks.py` |
 | Build the vector index | `python scripts/build_index.py --rebuild` (~20 min on CPU) |
 | Try a search | `python scripts/build_index.py --search "upload a file to s3"` |
-| Score retrieval | `python scripts/eval_retrieval.py` (dev) / `--split all` / `--show-misses` |
+| Score retrieval | `python scripts/eval_retrieval.py --questions eval/questions_v2.json` (dev) / `--kind plain` / `--show-misses` / `--rewrite` (needs Ollama) |
+| Turn off query rewriting | set `QUERY_REWRITE=false` in `.env` (it adds ~5 s per question on CPU) |
 | Ask a question (needs Ollama running) | `python scripts/ask.py "How do I upload a file to S3?"` |
 | See the prompt without calling the LLM | `python scripts/ask.py --sources-only "..."` |
 | Score full answers | `python scripts/eval_generation.py --model llama3.1:8b --limit 12` (~25 min) |
@@ -523,7 +559,17 @@ Always activate the venv first (Windows PowerShell: `venv\Scripts\activate`; Git
 
 ## 12. Health check results
 
-Checked on 27 Nov 2026:
+Checked on 11 Dec 2026:
+
+| What | Result |
+|---|---|
+| Tests (`python -m pytest`) | ✅ 137 passed, all offline |
+| Tests in a clean copy with no `data/` (as in CI) | ✅ data tests skip themselves |
+| Coverage test on the current scrape | ✅ 100% of operations for all 11 focus services |
+| Index | ✅ 35,512 chunks |
+| Retrieval (dev, rewriting on) | ✅ technical right page first 67.5%, plain English 30.4% |
+
+Earlier checks (27 Nov 2026):
 
 | What | Result |
 |---|---|
