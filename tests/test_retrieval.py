@@ -199,7 +199,7 @@ def test_llm_rewriter_falls_back_to_question() -> None:
     assert make_llm_rewriter(_EchoLLM('"EC2 stop_instances"'))("stop my vm") == "EC2 stop_instances"
 
 
-def test_rewriter_from_settings_is_off_by_default(monkeypatch) -> None:
+def test_rewriter_from_settings_follows_the_setting(monkeypatch) -> None:
     from config.settings import settings
     monkeypatch.setattr(settings, "QUERY_REWRITE", False)
     assert rewriter_from_settings(_EchoLLM("x")) is None
