@@ -115,11 +115,29 @@ class VectorStore:
         self.collection = self._get_collection()
 
     def _get_collection(self):
-        # Cosine distance to match the normalised embeddings.
-        return self.client.get_or_create_collection(
-            name=self.collection_name,
-            metadata={"hnsw:space": "cosine"},
-        )
+        """Open the collection, or create it recording which model built it.
+
+        Vectors from different models are not comparable, and two models with
+        the same number of dimensions give no error, just wrong results. So
+        an index built by one model refuses to be searched with another.
+        (Indexes built before this check have no record and are not checked.)
+        """
+        model = getattr(self.embedder, "model_name", None)
+        try:
+            collection = self.client.get_collection(self.collection_name)
+        except ValueError:  # does not exist yet
+            metadata = {"hnsw:space": "cosine"}  # matches the normalised vectors
+            if model:
+                metadata["embedding_model"] = model
+            return self.client.create_collection(self.collection_name, metadata=metadata)
+
+        built_with = (collection.metadata or {}).get("embedding_model")
+        if model and built_with and built_with != model:
+            raise ValueError(
+                f"Index '{self.collection_name}' was built with {built_with}, "
+                f"but the embedder is {model}. Use the same model, or rebuild."
+            )
+        return collection
 
     def count(self) -> int:
         return self.collection.count()

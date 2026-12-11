@@ -48,12 +48,13 @@ def report_truncation(embedder: Embedder, chunks) -> None:
 
 
 def build_index(chunks_path: str, rebuild: bool, persist_dir: Optional[str] = None,
-                min_tokens: Optional[int] = None, max_tokens: Optional[int] = None) -> VectorStore:
+                min_tokens: Optional[int] = None, max_tokens: Optional[int] = None,
+                model: Optional[str] = None) -> VectorStore:
     raw = load_chunks(chunks_path)
     valid = ChunkValidator(min_length=min_tokens, max_length=max_tokens).filter_valid(raw)
     logger.info(f"Loaded {len(raw)} chunks, {len(valid)} passed validation")
 
-    embedder = Embedder()
+    embedder = Embedder(model)
     report_truncation(embedder, valid)
 
     store = VectorStore(embedder, persist_dir=persist_dir)
@@ -89,14 +90,16 @@ def main() -> None:
                         help="validator minimum (default: CHUNK_MIN_TOKENS)")
     parser.add_argument("--max-tokens", type=int, default=None,
                         help="validator maximum (default: CHUNK_MAX_TOKENS)")
+    parser.add_argument("--model", default=None,
+                        help="embedding model (default: EMBEDDING_MODEL), e.g. for experiments")
     args = parser.parse_args()
 
     if args.search:
-        store = VectorStore(Embedder(), persist_dir=args.persist_dir)
+        store = VectorStore(Embedder(args.model), persist_dir=args.persist_dir)
         logger.info(f"Collection holds {store.count()} chunks")
     else:
         store = build_index(args.chunks, args.rebuild, args.persist_dir,
-                            args.min_tokens, args.max_tokens)
+                            args.min_tokens, args.max_tokens, args.model)
 
     for query in args.search:
         show_search(store, query)

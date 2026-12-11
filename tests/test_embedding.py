@@ -180,3 +180,47 @@ def test_reset_empties_the_collection(store) -> None:
     store.add_chunks([make_chunk("Soon to be gone.")])
     store.reset()
     assert store.count() == 0
+
+
+# ------------------------------------------------- which model built the index
+
+class NamedFakeEmbedder(FakeEmbedder):
+    def __init__(self, model_name: str):
+        super().__init__()
+        self.model_name = model_name
+
+
+def test_index_refuses_a_different_model(tmp_path) -> None:
+    path = str(tmp_path / "chroma")
+    VectorStore(NamedFakeEmbedder("model-a"), persist_dir=path, collection_name="docs")
+
+    VectorStore(NamedFakeEmbedder("model-a"), persist_dir=path, collection_name="docs")  # fine
+    with pytest.raises(ValueError, match="built with model-a"):
+        VectorStore(NamedFakeEmbedder("model-b"), persist_dir=path, collection_name="docs")
+
+
+def test_reset_keeps_the_model_record(tmp_path) -> None:
+    path = str(tmp_path / "chroma")
+    VectorStore(NamedFakeEmbedder("model-a"), persist_dir=path, collection_name="docs").reset()
+    with pytest.raises(ValueError):
+        VectorStore(NamedFakeEmbedder("model-b"), persist_dir=path, collection_name="docs")
+
+
+def test_index_without_a_model_record_is_not_checked(tmp_path) -> None:
+    # Indexes built before the check (and FakeEmbedder) have no record.
+    path = str(tmp_path / "chroma")
+    VectorStore(FakeEmbedder(), persist_dir=path, collection_name="docs")
+    VectorStore(NamedFakeEmbedder("model-b"), persist_dir=path, collection_name="docs")
+
+
+def test_query_prefix_goes_on_questions_only() -> None:
+    from src.rtfm_agent.embedding.embedder import Embedder
+
+    seen = []
+    e = Embedder("BAAI/bge-small-en-v1.5")
+    e.embed_documents = lambda texts, show_progress=False: seen.extend(texts) or [[0.0]]
+    e.embed_query("stop an instance")
+    assert seen == ["Represent this sentence for searching relevant passages: stop an instance"]
+
+    assert Embedder("all-MiniLM-L6-v2").query_prefix == ""
+    assert Embedder("all-MiniLM-L6-v2", query_prefix="query: ").query_prefix == "query: "

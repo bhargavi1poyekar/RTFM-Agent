@@ -11,6 +11,13 @@ from typing import List, Optional
 from config.logging import logger
 from config.settings import settings
 
+# Some models are trained to embed a search question with an instruction in
+# front (documents get none). Without it they score noticeably worse.
+QUERY_PREFIXES = {
+    "BAAI/bge-small-en-v1.5": "Represent this sentence for searching relevant passages: ",
+    "BAAI/bge-base-en-v1.5": "Represent this sentence for searching relevant passages: ",
+}
+
 
 class Embedder:
     """Thin wrapper around SentenceTransformer, loaded lazily on first use."""
@@ -19,9 +26,12 @@ class Embedder:
         self,
         model_name: Optional[str] = None,
         batch_size: Optional[int] = None,
+        query_prefix: Optional[str] = None,
     ):
         self.model_name = model_name or settings.EMBEDDING_MODEL
         self.batch_size = batch_size or settings.EMBEDDING_BATCH_SIZE
+        self.query_prefix = (QUERY_PREFIXES.get(self.model_name, "")
+                             if query_prefix is None else query_prefix)
         self._model = None
 
     @property
@@ -57,4 +67,4 @@ class Embedder:
         return vectors.tolist()
 
     def embed_query(self, text: str) -> List[float]:
-        return self.embed_documents([text])[0]
+        return self.embed_documents([self.query_prefix + text])[0]
