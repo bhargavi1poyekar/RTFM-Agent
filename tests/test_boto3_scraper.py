@@ -138,7 +138,26 @@ SVC = f"{BASE}/reference/services"
 
 
 def test_focus_services_derived_from_seeds(scraper: Boto3Scraper) -> None:
-    assert {"s3", "ec2", "iam", "lambda"} <= scraper.focus_services
+    assert {"s3", "ec2", "iam", "lambda", "logs"} <= scraper.focus_services
+
+
+def test_search_exclusion_only_hits_the_search_page(scraper: Boto3Scraper) -> None:
+    """Regression: the bare "/search" pattern also skipped operation pages
+    such as dynamodb/client/search_vectors and ec2/client/search_transit_gateway_routes."""
+    assert scraper.is_excluded(f"{BASE}/search.html")
+    assert scraper.is_excluded(f"{BASE}/search.html?q=put_object")
+    assert not scraper.is_excluded(f"{SVC}/dynamodb/client/search_vectors.html")
+    assert not scraper.is_excluded(f"{SVC}/ec2/client/search_transit_gateway_routes.html")
+
+
+def test_seeds_include_every_operation_page(scraper: Boto3Scraper) -> None:
+    seeds = scraper.get_all_seeds()
+
+    assert f"{SVC}/dynamodb/client/search_vectors.html" in seeds
+    assert f"{SVC}/logs/client/get_log_events.html" in seeds
+    assert f"{SVC}/ec2/client/stop_instances.html" in seeds
+    assert not any(scraper.is_excluded(u) for u in seeds)
+    assert len(seeds) == len(set(seeds))
 
 
 def test_focus_service_pages_before_other_services(scraper: Boto3Scraper) -> None:

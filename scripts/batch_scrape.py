@@ -42,6 +42,11 @@ def batch_scrape(
     if use_multi_seed:
         seeds = scraper.get_all_seeds()
         logger.info(f"Using {len(seeds)} seed URLs for comprehensive coverage")
+        if max_pages < len(seeds):
+            raise SystemExit(
+                f"--max-pages {max_pages} is smaller than the {len(seeds)} seed pages "
+                f"(every focus-service operation page); raise it to at least {len(seeds)}."
+            )
     else:
         seeds = None  # Falls back to base_url
 
