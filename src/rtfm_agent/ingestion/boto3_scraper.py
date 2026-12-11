@@ -36,7 +36,10 @@ class Boto3Scraper(BaseScraper):
         "https://boto3.amazonaws.com/v1/documentation/api/latest/reference/services/cloudwatch.html",
         "https://boto3.amazonaws.com/v1/documentation/api/latest/reference/services/cloudformation.html",
         "https://boto3.amazonaws.com/v1/documentation/api/latest/reference/services/rds.html",
+        # CloudWatch Logs is its own boto3 service ("logs"), separate from cloudwatch
+        "https://boto3.amazonaws.com/v1/documentation/api/latest/reference/services/logs.html",
     ]
+    SERVICES_URL = "https://boto3.amazonaws.com/v1/documentation/api/latest/reference/services"
     
     def __init__(
         self,
@@ -66,8 +69,11 @@ class Boto3Scraper(BaseScraper):
         self.max_chunk_size = max_chunk_size or settings.CHUNK_MAX_TOKENS
         self._size = length_fn or count_tokens
 
+        # Substring matches against the full URL, so keep them specific:
+        # a bare "/search" also matched operation pages like
+        # dynamodb/client/search_vectors.html and silently skipped them.
         self.exclude_patterns = exclude_patterns or [
-            "/search",
+            "/api/latest/search.html",  # the docs site's own search page
             "/_static",
             "/_modules",
             "/_sources",
@@ -106,10 +112,26 @@ class Boto3Scraper(BaseScraper):
 
     def get_all_seeds(self) -> List[str]:
         """
-        Return list of seed URLs for complete coverage.
-        Includes main index + reference pages for popular services.
+        Return list of seed URLs for complete coverage: main index, the
+        focus services' landing pages, and every focus-service operation page.
         """
-        return [self.base_url] + self.REFERENCE_SEEDS
+        return [self.base_url] + self.REFERENCE_SEEDS + self.operation_urls()
+
+    def operation_urls(self) -> List[str]:
+        """
+        The client page of every operation of every focus service, from
+        botocore's own operation list. Seeding these means coverage no longer
+        depends on following links or on the page budget being big enough:
+        the 2,300-page crawl once stopped EC2 halfway through its operations.
+        """
+        from src.rtfm_agent.ingestion.coverage import botocore_operations
+
+        return [f"{self.SERVICES_URL}/{svc}/client/{op}.html"
+                for svc in sorted(self.focus_services)
+                for op in botocore_operations(svc)]
+
+    def is_excluded(self, url: str) -> bool:
+        return any(pattern in url for pattern in self.exclude_patterns)
 
     @property
     def focus_services(self) -> set:
@@ -249,7 +271,7 @@ class Boto3Scraper(BaseScraper):
                     continue
                 
                 # Exclude patterns
-                if any(pattern in absolute_url for pattern in self.exclude_patterns):
+                if self.is_excluded(absolute_url):
                     continue
                 
                 # Remove fragment

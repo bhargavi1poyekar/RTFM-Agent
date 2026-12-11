@@ -39,8 +39,11 @@ def main() -> None:
 
     from src.rtfm_agent.generation.agent import RTFMAgent
     from src.rtfm_agent.generation.llm import get_llm
+    from src.rtfm_agent.retrieval.query_rewrite import rewriter_from_settings
 
-    answer = RTFMAgent(retriever, get_llm()).ask(args.question, top_k=args.top_k)
+    llm = get_llm()
+    retriever.rewriter = rewriter_from_settings(llm)  # --sources-only stays LLM-free
+    answer = RTFMAgent(retriever, llm).ask(args.question, top_k=args.top_k)
 
     print(f"\n{answer.answer}\n")
     if answer.iam_check:

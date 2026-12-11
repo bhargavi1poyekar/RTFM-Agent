@@ -33,12 +33,16 @@ class ServiceCoverage:
 
 
 def botocore_operations(service: str) -> List[str]:
-    """Snake-case operation names for a service, e.g. ['run_instances', ...]."""
-    import boto3
-    from botocore import xform_name
+    """Snake-case operation names for a service, e.g. ['run_instances', ...].
 
-    client = boto3.session.Session(region_name="us-east-1").client(service)
-    return [xform_name(op) for op in client.meta.service_model.operation_names]
+    Read straight from botocore's bundled service model: no client is
+    created, so no AWS credentials or config files are touched.
+    """
+    from botocore import xform_name
+    from botocore.session import get_session
+
+    model = get_session().get_service_model(service)
+    return [xform_name(op) for op in model.operation_names]
 
 
 def coverage(

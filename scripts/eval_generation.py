@@ -28,6 +28,7 @@ from src.rtfm_agent.embedding.vector_store import VectorStore
 from src.rtfm_agent.generation.agent import RTFMAgent
 from src.rtfm_agent.generation.llm import get_llm
 from src.rtfm_agent.retrieval.evaluation import load_questions
+from src.rtfm_agent.retrieval.query_rewrite import rewriter_from_settings
 from src.rtfm_agent.retrieval.retriever import Retriever, page_key
 
 
@@ -74,7 +75,8 @@ def main() -> None:
 
     cfg = settings.model_copy(update={"LLM_MODEL": args.model})
     store = VectorStore(Embedder(), persist_dir=args.persist_dir)
-    agent = RTFMAgent(Retriever(store), get_llm(cfg))
+    llm = get_llm(cfg)
+    agent = RTFMAgent(Retriever(store, rewriter=rewriter_from_settings(llm)), llm)
     questions = load_questions(args.questions, args.split)[: args.limit]
 
     agent.llm.complete("Reply with OK.", "OK?")  # load the model before timing

@@ -22,6 +22,10 @@ from src.rtfm_agent.retrieval.retriever import (
     reciprocal_rank_fusion,
     tokenize,
 )
+from src.rtfm_agent.generation.llm import LLMError
+from src.rtfm_agent.retrieval.query_rewrite import (
+    clean_rewrite, make_llm_rewriter, rewriter_from_settings,
+)
 from tests.fakes import FakeEmbedder
 
 BASE = "https://boto3.amazonaws.com/v1/documentation/api/latest/reference/services"
@@ -139,6 +143,69 @@ def test_top_k_is_respected(store) -> None:
     assert len(Retriever(store, service_filter=False).search("bucket", top_k=2)) <= 2
 
 
+
+# --------------------------------------------------------------- query rewrite
+
+def test_rewrite_finds_page_the_original_question_misses(store) -> None:
+    # "virtual machine" shares no word with the EC2 chunk; the rewrite does.
+    plain = Retriever(store, mode="bm25", service_filter=False)
+    assert all(c.page != "ec2/client/stop_instances"
+               for c in plain.search("turn off my virtual machine", top_k=1))
+
+    r = Retriever(store, mode="bm25", service_filter=False,
+                  rewriter=lambda q: "stop EC2 instance stops instance")
+    pages = [c.page for c in r.search("turn off my virtual machine", top_k=3)]
+    assert "ec2/client/stop_instances" in pages
+    assert len(pages) == len(set(pages))  # merged list is still one chunk per page
+
+
+def test_identical_rewrite_is_not_searched_twice(store) -> None:
+    calls = []
+    r = Retriever(store, mode="vector", service_filter=False,
+                  rewriter=lambda q: (calls.append(q), q.upper())[1])
+    base = Retriever(store, mode="vector", service_filter=False)
+    q = "send a message to a queue"
+    assert [c.page for c in r.search(q, top_k=3)] == [c.page for c in base.search(q, top_k=3)]
+    assert calls == [q]
+
+
+def test_rewrite_respects_top_k(store) -> None:
+    r = Retriever(store, service_filter=False, rewriter=lambda q: "stop instance")
+    assert len(r.search("upload a file bucket", top_k=2)) <= 2
+
+
+def test_clean_rewrite_takes_first_line_without_quotes() -> None:
+    assert clean_rewrite('\n  "S3 put_object upload file"\nbecause...') == "S3 put_object upload file"
+    assert clean_rewrite("`ec2 stop_instances`") == "ec2 stop_instances"
+    assert clean_rewrite("   \n  ") == ""
+
+
+class _FailingLLM:
+    def complete(self, system: str, user: str) -> str:
+        raise LLMError("ollama down")
+
+
+class _EchoLLM:
+    def __init__(self, reply: str):
+        self.reply = reply
+
+    def complete(self, system: str, user: str) -> str:
+        return self.reply
+
+
+def test_llm_rewriter_falls_back_to_question() -> None:
+    assert make_llm_rewriter(_FailingLLM())("stop my vm") == "stop my vm"
+    assert make_llm_rewriter(_EchoLLM("  \n"))("stop my vm") == "stop my vm"
+    assert make_llm_rewriter(_EchoLLM('"EC2 stop_instances"'))("stop my vm") == "EC2 stop_instances"
+
+
+def test_rewriter_from_settings_follows_the_setting(monkeypatch) -> None:
+    from config.settings import settings
+    monkeypatch.setattr(settings, "QUERY_REWRITE", False)
+    assert rewriter_from_settings(_EchoLLM("x")) is None
+    monkeypatch.setattr(settings, "QUERY_REWRITE", True)
+    assert rewriter_from_settings(_EchoLLM("x"))("q") == "x"
+
 # ------------------------------------------------------------------ evaluation
 
 def test_first_hit_rank() -> None:
@@ -172,9 +239,39 @@ def test_load_questions_filters_split(tmp_path) -> None:
     assert len(load_questions(str(path), "all")) == 2
 
 
+def test_load_questions_filters_kind(tmp_path) -> None:
+    path = tmp_path / "q.json"
+    path.write_text(json.dumps([
+        {"id": 1, "q": "a", "pages": ["x"], "split": "dev", "kind": "technical"},
+        {"id": 2, "q": "b", "pages": ["y"], "split": "dev", "kind": "plain"},
+        {"id": 3, "q": "c", "pages": ["z"], "split": "dev"},  # no kind -> technical
+    ]), encoding="utf-8")
+
+    assert [q.id for q in load_questions(str(path), "dev", "technical")] == [1, 3]
+    assert [q.id for q in load_questions(str(path), "dev", "plain")] == [2]
+    assert len(load_questions(str(path), "dev", "all")) == 3
+
+
 def test_real_question_file_is_well_formed() -> None:
     questions = load_questions("eval/retrieval_questions.json", "all")
     assert len(questions) >= 50
     assert len({q.id for q in questions}) == len(questions)
     assert {q.split for q in questions} == {"dev", "test"}
     assert all(q.pages and all("/" in p for p in q.pages) for q in questions)
+
+
+def test_question_set_v2_is_well_formed() -> None:
+    questions = load_questions("eval/questions_v2.json", "all")
+    assert len(questions) >= 300
+    assert len({q.id for q in questions}) == len(questions)
+    assert len({q.q for q in questions}) == len(questions)
+    assert {q.kind for q in questions} == {"technical", "plain"}
+    assert {q.split for q in questions} == {"dev", "test"}
+    assert all(q.pages and all("/" in p for p in q.pages) for q in questions)
+
+    # Questions that share an expected page must share a split, or tuning on
+    # dev would quietly tune on a test question too.
+    split_of_page = {}
+    for q in questions:
+        for p in q.pages:
+            assert split_of_page.setdefault(p, q.split) == q.split, (q.id, p)

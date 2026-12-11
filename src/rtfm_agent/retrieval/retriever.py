@@ -26,7 +26,7 @@ import math
 import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass
-from typing import Dict, List, Literal, Optional
+from typing import Callable, Dict, List, Literal, Optional
 
 from config.settings import settings
 from src.rtfm_agent.embedding.vector_store import SearchResult, VectorStore
@@ -51,6 +51,7 @@ SERVICE_ALIASES = {
     "cloudwatch": "cloudwatch",
     "cloudformation": "cloudformation",
     "rds": "rds",
+    "logs": "logs",
 }
 
 
@@ -137,6 +138,10 @@ class Retriever:
             ("Stop an EC2 instance"), search only that service. Two or more
             ("allow S3 to trigger Lambda") -> no filter, either may hold
             the answer. Ignored when the caller passes its own `where`.
+        rewriter: optional question -> query function (e.g. an LLM that
+            turns "turn off a virtual machine" into "EC2 stop_instances").
+            When set, the retriever searches with the original question AND
+            the rewrite, and merges the two page rankings with RRF.
     """
 
     def __init__(
@@ -149,7 +154,9 @@ class Retriever:
         service_filter: bool = False,
         rrf_k: int = 60,
         bm25_weight: float = 1.0,
+        rewriter: Optional[Callable[[str], str]] = None,
     ):
+        self.rewriter = rewriter
         self.store = store
         self.mode = mode
         self.candidates = candidates
@@ -199,7 +206,28 @@ class Retriever:
         """Top-k chunks for `query`, best first. `where` filters on metadata
         equality, e.g. {"service": "s3"}."""
         top_k = top_k or settings.RETRIEVAL_TOP_K
-        n = max(self.candidates, top_k)
+        ranked = self._ranked(query, max(self.candidates, top_k), where)
+
+        if self.rewriter is not None:
+            alt_query = self.rewriter(query)
+            if alt_query and alt_query.strip().lower() != query.strip().lower():
+                ranked = self._merge(ranked, self._ranked(alt_query, max(self.candidates, top_k), where))
+
+        return ranked[:top_k]
+
+    def _merge(self, a: List[RetrievedChunk], b: List[RetrievedChunk]) -> List[RetrievedChunk]:
+        """RRF over pages (with one_per_page) or chunks; for a page found by
+        both searches, keep the chunk from the first (original-question) list."""
+        key = (lambda c: c.page) if self.one_per_page else (lambda c: c.chunk_id)
+        best: Dict[str, RetrievedChunk] = {}
+        for c in a + b:
+            best.setdefault(key(c), c)
+        fused = reciprocal_rank_fusion([[key(c) for c in a], [key(c) for c in b]], k=self.rrf_k)
+        return [RetrievedChunk(best[k].chunk_id, best[k].text, best[k].metadata, score)
+                for k, score in fused]
+
+    def _ranked(self, query: str, n: int, where: Optional[Dict]) -> List[RetrievedChunk]:
+        """One search (vector / bm25 / hybrid), up to n results, best first."""
         if where is None and self.service_filter:
             services = detect_services(query)
             if len(services) == 1:
@@ -230,4 +258,4 @@ class Retriever:
                     unique.append(chunk)
             ranked = unique
 
-        return ranked[:top_k]
+        return ranked

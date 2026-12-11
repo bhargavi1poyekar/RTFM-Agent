@@ -3,7 +3,10 @@
 Main entry point for the RTFM Agent application.
 """
 from contextlib import asynccontextmanager
+from pathlib import Path
+
 from fastapi import FastAPI
+from fastapi.responses import HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
 from config.settings import settings
 from config.logging import logger
@@ -64,7 +67,17 @@ async def root():
         "message": f"Welcome to {settings.APP_NAME}",
         "docs": "/docs",
         "health": "/health",
+        "ui": "/ui",
     }
+
+
+# Local web page: one static HTML file that calls POST /api/v1/query
+_UI_PAGE = Path(__file__).parent / "web" / "index.html"
+
+
+@app.get("/ui", response_class=HTMLResponse, include_in_schema=False)
+async def ui() -> HTMLResponse:
+    return HTMLResponse(_UI_PAGE.read_text(encoding="utf-8"))
 
 # Routers
 from src.rtfm_agent.api.query import router as query_router  # noqa: E402
